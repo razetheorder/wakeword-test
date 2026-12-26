@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Wake Word Test (TF.js)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Malgun Gothic", sans-serif;
+      background-color: #0f172a;
+      color: #f8fafc;
+      padding: 16px;
+    }
+    .card {
+      background-color: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 12px;
+    }
+    h1 { font-size: 20px; color: #38bdf8; margin-bottom: 8px; }
+    p { font-size: 14px; color: #cbd5e1; line-height: 1.5; }
+    .btn {
+      padding: 12px 18px;
+      font-size: 16px;
+      font-weight: bold;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      margin-right: 8px;
+      margin-top: 10px;
+    }
+    .btn-start { background-color: #22c55e; color: #052e16; }
+    .btn-stop { background-color: #ef4444; color: #ffffff; }
+    .btn:disabled { background-color: #475569; color: #94a3b8; }
+    .status-box {
+      font-size: 18px;
+      font-weight: bold;
+      padding: 12px;
+      border-radius: 8px;
+      background-color: #0f172a;
+      border: 1px solid #334155;
+      margin-top: 10px;
+      text-align: center;
+    }
+    .detected {
+      background-color: #14532d !important;
+      border-color: #22c55e !important;
+      color: #bbf7d0 !important;
+    }
+    .log-area {
+      font-family: monospace;
+      font-size: 12px;
+      background-color: #020617;
+      color: #94a3b8;
+      padding: 10px;
+      border-radius: 8px;
+      height: 180px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      margin-top: 8px;
+    }
+    select {
+      padding: 8px;
+      font-size: 15px;
+      border-radius: 6px;
+      background-color: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      margin-top: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>전용 호출어 라이브러리 테스트 (TF.js)</h1>
+    <p>호출어를 선택한 뒤 [테스트 시작]을 누르고 해당 단어를 말해보세요.</p>
+    <div>
+      <label for="target-word">테스트 호출어: </label>
+      <select id="target-word">
+        <option value="go">go (추천)</option>
+        <option value="yes">yes</option>
+        <option value="up">up</option>
+        <option value="stop">stop</option>
+        <option value="one">one</option>
+      </select>
+    </div>
+    <div>
+      <button id="start-btn" class="btn btn-start" type="button">테스트 시작</button>
+      <button id="stop-btn" class="btn btn-stop" type="button" disabled>중지</button>
+    </div>
+    <div id="status-box" class="status-box">대기 중...</div>
+  </div>
+
+  <div class="card">
+    <p><strong>진단 로그</strong> (오류 발생 시 아래 문구를 확인하세요)</p>
+    <div id="log-area" class="log-area">초기화 대기 중...\n</div>
+  </div>
+
+  <!-- TensorFlow.js & Speech Commands CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/speech-commands"></script>
+
+  <script>
+    var recognizer = null;
+    var isListening = false;
+    var startBtn = document.getElementById('start-btn');
+    var stopBtn = document.getElementById('stop-btn');
+    var statusBox = document.getElementById('status-box');
+    var logArea = document.getElementById('log-area');
+    var targetSelect = document.getElementById('target-word');
+
+    function addLog(msg) {
+      var now = new Date();
+      var ts = now.getHours() + ':' +
+               (now.getMinutes() < 10 ? '0' : '') + now.getMinutes() + ':' +
+               (now.getSeconds() < 10 ? '0' : '') + now.getSeconds();
+      logArea.textContent = '[' + ts + '] ' + msg + '\n' + logArea.textContent;
+    }
+
+    window.onerror = function (msg, url, line) {
+      addLog('ERROR (line ' + line + '): ' + msg);
+      statusBox.textContent = '스크립트 오류 발생';
+      return false;
+    };
+
+    // 라이브러리 로드 확인
+    if (typeof tf === 'undefined' || typeof speechCommands === 'undefined') {
+      addLog('실패: TensorFlow.js CDN 라이브러리를 불러오지 못했습니다.');
+      statusBox.textContent = '라이브러리 로드 실패 (구형 브라우저 미지원 가능)';
+      startBtn.disabled = true;
+    } else {
+      addLog('성공: TensorFlow.js 및 Speech Commands 로드 완료');
+    }
+
+    function startTest() {
+      startBtn.disabled = true;
+      statusBox.textContent = '음성 모델 다운로드 중... (10~30초 소요)';
+      addLog('1단계: BROWSER_FFT 모델 생성 및 다운로드 시작');
+
+      var promise;
+      try {
+        recognizer = speechCommands.create('BROWSER_FFT');
+        promise = recognizer.ensureModelLoaded();
+      } catch (e) {
+        addLog('실패 (모델 생성): ' + e.message);
+        statusBox.textContent = '모델 생성 실패';
+        startBtn.disabled = false;
+        return;
+      }
+
+      promise.then(function () {
+        var labels = recognizer.wordLabels();
+        addLog('2단계 성공: 모델 로드 완료 (' + labels.length + '개 단어)');
+        addLog('3단계: 마이크 권한 요청 및 실시간 감지 시작');
+        statusBox.textContent = '듣는 중... "' + targetSelect.value + '" 라고 말해보세요';
+
+        return recognizer.listen(function (result) {
+          var scores = result.scores;
+          var maxScore = 0;
+          var maxIndex = 0;
+          for (var i = 0; i < scores.length; i++) {
+            if (scores[i] > maxScore) {
+              maxScore = scores[i];
+              maxIndex = i;
+            }
+          }
+          var heardWord = labels[maxIndex];
+          var target = targetSelect.value;
+
+          if (heardWord === target && maxScore >= 0.75) {
+            var pct = Math.round(maxScore * 100);
+            addLog('★ 호출어 감지! "' + heardWord + '" (' + pct + '%)');
+            statusBox.className = 'status-box detected';
+            statusBox.textContent = '호출어 감지됨: "' + heardWord + '" (' + pct + '%)';
+            setTimeout(function () {
+              if (isListening) {
+                statusBox.className = 'status-box';
+                statusBox.textContent = '듣는 중... "' + targetSelect.value + '" 라고 말해보세요';
+              }
+            }, 2000);
+          }
+        }, {
+          includeSpectrogram: false,
+          probabilityThreshold: 0.75,
+          overlapFactor: 0.5
+        });
+      }).then(function () {
+        isListening = true;
+        stopBtn.disabled = false;
+        addLog('4단계: 정상 감지 대기 상태 진입 완료');
+      }).catch(function (err) {
+        addLog('실패: ' + (err && err.message ? err.message : err));
+        statusBox.textContent = '실행 실패 (아래 로그 확인)';
+        startBtn.disabled = false;
+      });
+    }
+
+    function stopTest() {
+      if (recognizer && isListening) {
+        recognizer.stopListening();
+        isListening = false;
+        addLog('감지 중지됨');
+      }
+      statusBox.className = 'status-box';
+      statusBox.textContent = '중지됨';
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+    }
+
+    startBtn.onclick = startTest;
+    stopBtn.onclick = stopTest;
+  </script>
+</body>
+</html>
