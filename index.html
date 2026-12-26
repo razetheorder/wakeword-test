@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Wake Word Test v4 (CPU Fast)</title>
+  <title>Wake Word Test v5 (CPU Lite)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -21,6 +21,16 @@
     }
     h1 { font-size: 20px; color: #38bdf8; margin-bottom: 8px; }
     p { font-size: 14px; color: #cbd5e1; line-height: 1.5; }
+    .row { margin-top: 10px; }
+    select {
+      padding: 8px 10px;
+      font-size: 15px;
+      border-radius: 6px;
+      background-color: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      margin-right: 10px;
+    }
     .btn {
       padding: 12px 18px;
       font-size: 16px;
@@ -41,13 +51,13 @@
       border-radius: 8px;
       background-color: #0f172a;
       border: 1px solid #334155;
-      margin-top: 10px;
+      margin-top: 12px;
       text-align: center;
     }
     .detected {
-      background-color: #14532d !important;
-      border-color: #22c55e !important;
-      color: #bbf7d0 !important;
+      background-color: #14532d;
+      border-color: #22c55e;
+      color: #bbf7d0;
     }
     .log-area {
       font-family: monospace;
@@ -56,34 +66,30 @@
       color: #94a3b8;
       padding: 10px;
       border-radius: 8px;
-      height: 200px;
+      height: 170px;
       overflow-y: auto;
       white-space: pre-wrap;
-      margin-top: 8px;
-    }
-    select {
-      padding: 8px;
-      font-size: 15px;
-      border-radius: 6px;
-      background-color: #0f172a;
-      color: #f8fafc;
-      border: 1px solid #334155;
       margin-top: 8px;
     }
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>호출어 테스트 (v4-CPU Fast)</h1>
-    <p>WebGL을 끄고 감지 주기(overlap 0.65) 및 민감도(0.65)를 높인 버전입니다.</p>
-    <div>
-      <label for="target-word">테스트 호출어: </label>
+    <h1>호출어 테스트 (v5-CPU Lite)</h1>
+    <p>경량 4단어 모델(directional4w)과 최소 연산 콜백을 적용한 버전입니다.</p>
+    <div class="row">
+      <label for="target-word">호출어: </label>
       <select id="target-word">
-        <option value="go">go (추천)</option>
-        <option value="yes">yes</option>
-        <option value="up">up</option>
-        <option value="stop">stop</option>
-        <option value="one">one</option>
+        <option value="up">up (추천)</option>
+        <option value="down">down</option>
+        <option value="left">left</option>
+        <option value="right">right</option>
+      </select>
+      <label for="speed-mode">감도: </label>
+      <select id="speed-mode">
+        <option value="0.55">빠름 (55%)</option>
+        <option value="0.65" selected>균형 (65%)</option>
+        <option value="0.75">정확 (75%)</option>
       </select>
     </div>
     <div>
@@ -94,8 +100,8 @@
   </div>
 
   <div class="card">
-    <p><strong>진단 로그</strong></p>
-    <div id="log-area" class="log-area">초기화 중...\n</div>
+    <p><strong>진단 로그 (최근 15줄)</strong></p>
+    <div id="log-area" class="log-area">초기화 중...</div>
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
@@ -104,106 +110,127 @@
   <script>
     var recognizer = null;
     var isListening = false;
+    var targetIndex = -1;
+    var resetTimer = null;
+    var logs = [];
+
     var startBtn = document.getElementById('start-btn');
     var stopBtn = document.getElementById('stop-btn');
     var statusBox = document.getElementById('status-box');
     var logArea = document.getElementById('log-area');
     var targetSelect = document.getElementById('target-word');
+    var speedSelect = document.getElementById('speed-mode');
 
     function addLog(msg) {
       var now = new Date();
-      var ts = now.getHours() + ':' +
-               (now.getMinutes() < 10 ? '0' : '') + now.getMinutes() + ':' +
-               (now.getSeconds() < 10 ? '0' : '') + now.getSeconds();
-      logArea.textContent = '[' + ts + '] ' + msg + '\n' + logArea.textContent;
+      var m = now.getMinutes();
+      var s = now.getSeconds();
+      var ts = now.getHours() + ':' + (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+      logs.unshift('[' + ts + '] ' + msg);
+      if (logs.length > 15) logs.pop();
+      logArea.textContent = logs.join('\n');
     }
 
-    window.onerror = function (msg, url, line) {
-      addLog('ERROR (line ' + line + '): ' + msg);
-      statusBox.textContent = '스크립트 오류 발생';
-      return false;
+    function updateTargetIndex() {
+      if (!recognizer) return;
+      var labels = recognizer.wordLabels();
+      var target = targetSelect.value;
+      targetIndex = -1;
+      for (var i = 0; i < labels.length; i++) {
+        if (labels[i] === target) {
+          targetIndex = i;
+          break;
+        }
+      }
+      addLog('호출어 설정: "' + target + '" (index ' + targetIndex + ')');
+    }
+
+    targetSelect.onchange = function () {
+      updateTargetIndex();
+      if (isListening) {
+        statusBox.textContent = '듣는 중... "' + targetSelect.value + '" 라고 말해보세요';
+      }
     };
 
     if (typeof tf === 'undefined' || typeof speechCommands === 'undefined') {
-      addLog('실패: TensorFlow.js 라이브러리를 불러오지 못했습니다.');
+      addLog('실패: TensorFlow.js 로드 실패');
       statusBox.textContent = '라이브러리 로드 실패';
       startBtn.disabled = true;
     } else {
       try {
         if (typeof tf.removeBackend === 'function') {
           tf.removeBackend('webgl');
-          addLog('WebGL 백엔드 제거 완료');
         }
       } catch (e) {}
-
       tf.setBackend('cpu').then(function () {
         return tf.ready();
       }).then(function () {
-        addLog('초기화 성공: 현재 모드 = ' + tf.getBackend());
-      }).catch(function (err) {
-        addLog('CPU 설정 실패: ' + (err && err.message ? err.message : err));
+        addLog('준비 완료: 모드 = ' + tf.getBackend());
       });
     }
 
     function startTest() {
       startBtn.disabled = true;
-      statusBox.textContent = '음성 모델 다운로드 중... (10~30초 소요)';
-      addLog('1단계: 모델 로드 시작 (현재 모드: ' + tf.getBackend() + ')');
+      var threshold = parseFloat(speedSelect.value);
+      statusBox.textContent = '경량 모델 로드 중...';
+      addLog('directional4w 모델 로드 시작 (임계값 ' + Math.round(threshold * 100) + '%)');
 
-      tf.setBackend('cpu').then(function () {
-        return tf.ready();
-      }).then(function () {
-        recognizer = speechCommands.create('BROWSER_FFT');
-        return recognizer.ensureModelLoaded();
-      }).then(function () {
-        var labels = recognizer.wordLabels();
-        addLog('2단계 성공: 모델 로드 완료 (' + labels.length + '개 단어)');
-        addLog('3단계: 마이크 권한 요청 및 고속 감지 시작');
+      var loadPromise;
+      if (recognizer) {
+        loadPromise = Promise.resolve();
+      } else {
+        loadPromise = tf.setBackend('cpu').then(function () {
+          return tf.ready();
+        }).then(function () {
+          recognizer = speechCommands.create('BROWSER_FFT', 'directional4w');
+          return recognizer.ensureModelLoaded();
+        });
+      }
+
+      loadPromise.then(function () {
+        updateTargetIndex();
         statusBox.textContent = '듣는 중... "' + targetSelect.value + '" 라고 말해보세요';
 
         return recognizer.listen(function (result) {
-          var scores = result.scores;
-          var maxScore = 0;
-          var maxIndex = 0;
-          for (var i = 0; i < scores.length; i++) {
-            if (scores[i] > maxScore) {
-              maxScore = scores[i];
-              maxIndex = i;
-            }
-          }
-          var heardWord = labels[maxIndex];
-          var target = targetSelect.value;
-
-          if (heardWord === target && maxScore >= 0.65) {
-            var pct = Math.round(maxScore * 100);
-            addLog('★ 호출어 감지! "' + heardWord + '" (' + pct + '%)');
+          if (targetIndex < 0) return;
+          var score = result.scores[targetIndex];
+          if (score >= threshold) {
+            var pct = Math.round(score * 100);
+            addLog('★ 감지: "' + targetSelect.value + '" (' + pct + '%)');
             statusBox.className = 'status-box detected';
-            statusBox.textContent = '호출어 감지됨: "' + heardWord + '" (' + pct + '%)';
-            setTimeout(function () {
+            statusBox.textContent = '호출어 감지! "' + targetSelect.value + '" (' + pct + '%)';
+
+            if (resetTimer) clearTimeout(resetTimer);
+            resetTimer = setTimeout(function () {
               if (isListening) {
                 statusBox.className = 'status-box';
                 statusBox.textContent = '듣는 중... "' + targetSelect.value + '" 라고 말해보세요';
               }
-            }, 1500);
+            }, 900);
           }
         }, {
           includeSpectrogram: false,
-          probabilityThreshold: 0.65,
-          overlapFactor: 0.65,
-          suppressionTimeMillis: 500
+          invokeCallbackOnNoiseAndUnknown: false,
+          probabilityThreshold: threshold,
+          overlapFactor: 0.55,
+          suppressionTimeMillis: 300
         });
       }).then(function () {
         isListening = true;
         stopBtn.disabled = false;
-        addLog('4단계: 정상 감지 대기 상태 진입 완료');
+        addLog('실시간 감지 시작 완료');
       }).catch(function (err) {
         addLog('실패: ' + (err && err.message ? err.message : err));
-        statusBox.textContent = '실행 실패 (아래 로그 확인)';
+        statusBox.textContent = '실행 실패 (로그 확인)';
         startBtn.disabled = false;
       });
     }
 
     function stopTest() {
+      if (resetTimer) {
+        clearTimeout(resetTimer);
+        resetTimer = null;
+      }
       if (recognizer && isListening) {
         recognizer.stopListening();
         isListening = false;
