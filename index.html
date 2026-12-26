@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Wake Word Test (TF.js)</title>
+  <title>Wake Word Test v4 (CPU Fast)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -56,7 +56,7 @@
       color: #94a3b8;
       padding: 10px;
       border-radius: 8px;
-      height: 180px;
+      height: 200px;
       overflow-y: auto;
       white-space: pre-wrap;
       margin-top: 8px;
@@ -74,8 +74,8 @@
 </head>
 <body>
   <div class="card">
-    <h1>전용 호출어 라이브러리 테스트 (TF.js)</h1>
-    <p>호출어를 선택한 뒤 [테스트 시작]을 누르고 해당 단어를 말해보세요.</p>
+    <h1>호출어 테스트 (v4-CPU Fast)</h1>
+    <p>WebGL을 끄고 감지 주기(overlap 0.65) 및 민감도(0.65)를 높인 버전입니다.</p>
     <div>
       <label for="target-word">테스트 호출어: </label>
       <select id="target-word">
@@ -94,11 +94,10 @@
   </div>
 
   <div class="card">
-    <p><strong>진단 로그</strong> (오류 발생 시 아래 문구를 확인하세요)</p>
-    <div id="log-area" class="log-area">초기화 대기 중...\n</div>
+    <p><strong>진단 로그</strong></p>
+    <div id="log-area" class="log-area">초기화 중...\n</div>
   </div>
 
-  <!-- TensorFlow.js & Speech Commands CDN -->
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/speech-commands"></script>
 
@@ -125,73 +124,84 @@
       return false;
     };
 
-    // 라이브러리 로드 확인
     if (typeof tf === 'undefined' || typeof speechCommands === 'undefined') {
-      addLog('실패: TensorFlow.js CDN 라이브러리를 불러오지 못했습니다.');
-      statusBox.textContent = '라이브러리 로드 실패 (구형 브라우저 미지원 가능)';
+      addLog('실패: TensorFlow.js 라이브러리를 불러오지 못했습니다.');
+      statusBox.textContent = '라이브러리 로드 실패';
       startBtn.disabled = true;
     } else {
-      addLog('성공: TensorFlow.js 및 Speech Commands 로드 완료');
+      try {
+        if (typeof tf.removeBackend === 'function') {
+          tf.removeBackend('webgl');
+          addLog('WebGL 백엔드 제거 완료');
+        }
+      } catch (e) {}
+
+      tf.setBackend('cpu').then(function () {
+        return tf.ready();
+      }).then(function () {
+        addLog('초기화 성공: 현재 모드 = ' + tf.getBackend());
+      }).catch(function (err) {
+        addLog('CPU 설정 실패: ' + (err && err.message ? err.message : err));
+      });
     }
 
- function startTest() {
-   startBtn.disabled = true;
-   statusBox.textContent = 'CPU 엔진 초기화 중...';
-   addLog('1단계: WebGL 셰이더 오류 회피를 위해 CPU 백엔드로 전환 시도');
+    function startTest() {
+      startBtn.disabled = true;
+      statusBox.textContent = '음성 모델 다운로드 중... (10~30초 소요)';
+      addLog('1단계: 모델 로드 시작 (현재 모드: ' + tf.getBackend() + ')');
 
-   tf.setBackend('cpu').then(function () {
-     return tf.ready();
-   }).then(function () {
-     addLog('백엔드 전환 성공: 현재 모드 = ' + tf.getBackend());
-     statusBox.textContent = '음성 모델 다운로드 중... (10~30초 소요)';
-     recognizer = speechCommands.create('BROWSER_FFT');
-     return recognizer.ensureModelLoaded();
-   }).then(function () {
-     var labels = recognizer.wordLabels();
-     addLog('2단계 성공: 모델 로드 완료 (' + labels.length + '개 단어)');
-     addLog('3단계: 마이크 권한 요청 및 실시간 감지 시작');
-     statusBox.textContent = '듣는 중... "' + targetSelect.value + '" 라고 말해보세요';
+      tf.setBackend('cpu').then(function () {
+        return tf.ready();
+      }).then(function () {
+        recognizer = speechCommands.create('BROWSER_FFT');
+        return recognizer.ensureModelLoaded();
+      }).then(function () {
+        var labels = recognizer.wordLabels();
+        addLog('2단계 성공: 모델 로드 완료 (' + labels.length + '개 단어)');
+        addLog('3단계: 마이크 권한 요청 및 고속 감지 시작');
+        statusBox.textContent = '듣는 중... "' + targetSelect.value + '" 라고 말해보세요';
 
-     return recognizer.listen(function (result) {
-       var scores = result.scores;
-       var maxScore = 0;
-       var maxIndex = 0;
-       for (var i = 0; i < scores.length; i++) {
-         if (scores[i] > maxScore) {
-           maxScore = scores[i];
-           maxIndex = i;
-         }
-       }
-       var heardWord = labels[maxIndex];
-       var target = targetSelect.value;
+        return recognizer.listen(function (result) {
+          var scores = result.scores;
+          var maxScore = 0;
+          var maxIndex = 0;
+          for (var i = 0; i < scores.length; i++) {
+            if (scores[i] > maxScore) {
+              maxScore = scores[i];
+              maxIndex = i;
+            }
+          }
+          var heardWord = labels[maxIndex];
+          var target = targetSelect.value;
 
-       if (heardWord === target && maxScore >= 0.75) {
-         var pct = Math.round(maxScore * 100);
-         addLog('★ 호출어 감지! "' + heardWord + '" (' + pct + '%)');
-         statusBox.className = 'status-box detected';
-         statusBox.textContent = '호출어 감지됨: "' + heardWord + '" (' + pct + '%)';
-         setTimeout(function () {
-           if (isListening) {
-             statusBox.className = 'status-box';
-             statusBox.textContent = '듣는 중... "' + targetSelect.value + '" 라고 말해보세요';
-           }
-         }, 2000);
-       }
-     }, {
-       includeSpectrogram: false,
-       probabilityThreshold: 0.75,
-       overlapFactor: 0.5
-     });
-   }).then(function () {
-     isListening = true;
-     stopBtn.disabled = false;
-     addLog('4단계: 정상 감지 대기 상태 진입 완료');
-   }).catch(function (err) {
-     addLog('실패: ' + (err && err.message ? err.message : err));
-     statusBox.textContent = '실행 실패 (아래 로그 확인)';
-     startBtn.disabled = false;
-   });
- }
+          if (heardWord === target && maxScore >= 0.65) {
+            var pct = Math.round(maxScore * 100);
+            addLog('★ 호출어 감지! "' + heardWord + '" (' + pct + '%)');
+            statusBox.className = 'status-box detected';
+            statusBox.textContent = '호출어 감지됨: "' + heardWord + '" (' + pct + '%)';
+            setTimeout(function () {
+              if (isListening) {
+                statusBox.className = 'status-box';
+                statusBox.textContent = '듣는 중... "' + targetSelect.value + '" 라고 말해보세요';
+              }
+            }, 1500);
+          }
+        }, {
+          includeSpectrogram: false,
+          probabilityThreshold: 0.65,
+          overlapFactor: 0.65,
+          suppressionTimeMillis: 500
+        });
+      }).then(function () {
+        isListening = true;
+        stopBtn.disabled = false;
+        addLog('4단계: 정상 감지 대기 상태 진입 완료');
+      }).catch(function (err) {
+        addLog('실패: ' + (err && err.message ? err.message : err));
+        statusBox.textContent = '실행 실패 (아래 로그 확인)';
+        startBtn.disabled = false;
+      });
+    }
 
     function stopTest() {
       if (recognizer && isListening) {
