@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Wake Word Transfer Test (디오 / DO)</title>
+  <title>Wake Word Hub (디오 / DO v7)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -20,7 +20,7 @@
       margin-bottom: 12px;
     }
     h1 { font-size: 20px; color: #38bdf8; margin-bottom: 6px; }
-    h2 { font-size: 16px; color: #e2e8f0; margin-bottom: 8px; }
+    h2 { font-size: 15px; color: #e2e8f0; margin-bottom: 8px; }
     p { font-size: 13px; color: #cbd5e1; line-height: 1.5; }
     .btn-row { margin-top: 10px; }
     .btn {
@@ -36,6 +36,8 @@
     .btn-do { background-color: #38bdf8; color: #082f49; }
     .btn-noise { background-color: #94a3b8; color: #0f172a; }
     .btn-train { background-color: #f59e0b; color: #451a03; }
+    .btn-save { background-color: #a78bfa; color: #2e1065; }
+    .btn-load { background-color: #2dd4bf; color: #042f2e; }
     .btn-start { background-color: #22c55e; color: #052e16; }
     .btn-stop { background-color: #ef4444; color: #ffffff; }
     .btn-reset { background-color: #475569; color: #f8fafc; }
@@ -76,25 +78,29 @@
 </head>
 <body>
   <div class="card">
-    <h1>호출어 전이학습 테스트 (디오 / DO)</h1>
-    <p>1) 모델 준비 → 2) '디오' 10회 &amp; 배경 소음 10회 녹음 → 3) 학습 → 4) 55% 감도로 실시간 감지</p>
+    <h1>호출어 학습 &amp; 감지 (디오 / DO v7-CPU)</h1>
+    <p>PC에서 학습 후 모델 파일을 다운로드해 GitHub에 올리면, 태블릿에서는 바로 불러와 감지할 수 있습니다.</p>
     <div id="status-box" class="status-box">초기화 중...</div>
   </div>
 
   <div class="card">
-    <h2>1단계: 음성 샘플 수집 (각 10회 권장)</h2>
+    <h2>[PC용] 1. 샘플 수집 (각 10회) → 학습 → 파일 다운로드</h2>
     <div class="btn-row">
       <button id="rec-do-btn" class="btn btn-do" type="button" disabled>'디오(DO)' 녹음 (+1)</button>
       <button id="rec-noise-btn" class="btn btn-noise" type="button" disabled>배경 소음 녹음 (+1)</button>
       <button id="reset-btn" class="btn btn-reset" type="button" disabled>초기화</button>
     </div>
     <div id="count-display" class="counter">디오(DO): 0 / 10회  |  배경 소음: 0 / 10회</div>
+    <div class="btn-row">
+      <button id="train-btn" class="btn btn-train" type="button" disabled>모델 학습 시작</button>
+      <button id="download-btn" class="btn btn-save" type="button" disabled>학습 모델 다운로드</button>
+    </div>
   </div>
 
   <div class="card">
-    <h2>2단계: 학습 및 실시간 감지 (임계값 55%)</h2>
+    <h2>[태블릿용] 2. GitHub 모델 불러오기 → 실시간 감지 (임계값 55%)</h2>
     <div class="btn-row">
-      <button id="train-btn" class="btn btn-train" type="button" disabled>모델 학습 시작</button>
+      <button id="load-btn" class="btn btn-load" type="button" disabled>저장된 모델 불러오기</button>
       <button id="listen-btn" class="btn btn-start" type="button" disabled>감지 시작</button>
       <button id="stop-btn" class="btn btn-stop" type="button" disabled>감지 중지</button>
     </div>
@@ -110,8 +116,9 @@
 
   <script>
     var BASE_MODEL_TYPE = 'directional4w';
-    var LABEL_DO = '디오(DO)';
+    var MODEL_URL = './do-model.json';
     var LABEL_NOISE = '_background_noise_';
+    var LABEL_DO = '디오(DO)';
     var TARGET_COUNT = 10;
     var THRESHOLD = 0.55;
     var TRAIN_EPOCHS = 20;
@@ -120,7 +127,7 @@
     var transferRecognizer = null;
     var isListening = false;
     var isBusy = false;
-    var isTrained = false;
+    var isReadyToListen = false;
     var doIndex = -1;
     var resetTimer = null;
     var logs = [];
@@ -132,6 +139,8 @@
     var recNoiseBtn = document.getElementById('rec-noise-btn');
     var resetBtn = document.getElementById('reset-btn');
     var trainBtn = document.getElementById('train-btn');
+    var downloadBtn = document.getElementById('download-btn');
+    var loadBtn = document.getElementById('load-btn');
     var listenBtn = document.getElementById('listen-btn');
     var stopBtn = document.getElementById('stop-btn');
 
@@ -149,207 +158,29 @@
       var doCnt = 0;
       var noiseCnt = 0;
       if (transferRecognizer) {
-        var counts = transferRecognizer.countExamples();
-        doCnt = counts[LABEL_DO] || 0;
-        noiseCnt = counts[LABEL_NOISE] || 0;
+        try {
+          var counts = transferRecognizer.countExamples();
+          doCnt = counts[LABEL_DO] || 0;
+          noiseCnt = counts[LABEL_NOISE] || 0;
+        } catch (e) {}
       }
       countDisplay.textContent = '디오(DO): ' + doCnt + ' / ' + TARGET_COUNT + '회  |  배경 소음: ' + noiseCnt + ' / ' + TARGET_COUNT + '회';
       trainBtn.disabled = isBusy || isListening || (doCnt < 2 || noiseCnt < 2);
     }
 
-    function setRecordButtonsDisabled(disabled) {
+    function setControlsDisabled(disabled) {
       recDoBtn.disabled = disabled;
       recNoiseBtn.disabled = disabled;
       resetBtn.disabled = disabled;
+      loadBtn.disabled = disabled;
     }
 
-    function init() {
-      if (typeof tf === 'undefined' || typeof speechCommands === 'undefined') {
-        addLog('실패: TensorFlow.js 로드 실패');
-        statusBox.textContent = '라이브러리 로드 실패';
-        return;
+    function findDoIndex() {
+      var labels = [];
+      if (transferRecognizer && typeof transferRecognizer.wordLabels === 'function') {
+        labels = transferRecognizer.wordLabels();
       }
-
-      try {
-        if (typeof tf.removeBackend === 'function') {
-          tf.removeBackend('webgl');
-        }
-      } catch (e) {}
-
-      statusBox.textContent = '기본 경량 모델 다운로드 중... (10~20초)';
-      addLog('CPU 백엔드 전환 및 ' + BASE_MODEL_TYPE + ' 로드 시작');
-
-      tf.setBackend('cpu').then(function () {
-        return tf.ready();
-      }).then(function () {
-        baseRecognizer = speechCommands.create('BROWSER_FFT', BASE_MODEL_TYPE);
-        return baseRecognizer.ensureModelLoaded();
-      }).then(function () {
-        transferRecognizer = baseRecognizer.createTransfer('do-wakeword-test');
-        addLog('준비 완료! 모드 = ' + tf.getBackend());
-        statusBox.textContent = "'디오(DO)'와 배경 소음을 각 10회씩 녹음하세요.";
-        setRecordButtonsDisabled(false);
-        updateCounts();
-      }).catch(function (err) {
-        addLog('초기화 실패: ' + (err && err.message ? err.message : err));
-        statusBox.textContent = '초기화 실패 (로그 확인)';
-      });
-    }
-
-    function collect(label, displayName) {
-      if (!transferRecognizer || isBusy || isListening) return;
-      isBusy = true;
-      setRecordButtonsDisabled(true);
-      trainBtn.disabled = true;
-      listenBtn.disabled = true;
-
-      statusBox.textContent = displayName + ' 녹음 중... (약 1초)';
-      addLog(displayName + ' 녹음 시작');
-
-      transferRecognizer.collectExample(label).then(function () {
-        isBusy = false;
-        setRecordButtonsDisabled(false);
-        updateCounts();
-        if (isTrained) listenBtn.disabled = false;
-        statusBox.textContent = displayName + ' 녹음 완료!';
-        addLog(displayName + ' 샘플 저장됨');
-      }).catch(function (err) {
-        isBusy = false;
-        setRecordButtonsDisabled(false);
-        updateCounts();
-        if (isTrained) listenBtn.disabled = false;
-        addLog('녹음 실패: ' + (err && err.message ? err.message : err));
-        statusBox.textContent = '녹음 실패 (마이크 권한 확인)';
-      });
-    }
-
-    function resetSamples() {
-      if (!baseRecognizer || isBusy || isListening) return;
-      transferRecognizer = baseRecognizer.createTransfer('do-wakeword-test-' + new Date().getTime());
-      isTrained = false;
       doIndex = -1;
-      listenBtn.disabled = true;
-      updateCounts();
-      statusBox.className = 'status-box';
-      statusBox.textContent = '샘플이 초기화되었습니다. 다시 녹음하세요.';
-      addLog('모든 녹음 샘플 초기화됨');
-    }
-
-    function trainModel() {
-      if (!transferRecognizer || isBusy || isListening) return;
-      isBusy = true;
-      setRecordButtonsDisabled(true);
-      trainBtn.disabled = true;
-      listenBtn.disabled = true;
-      statusBox.textContent = '모델 학습 중... (0/' + TRAIN_EPOCHS + ')';
-      addLog('전이학습 시작 (epochs: ' + TRAIN_EPOCHS + ')');
-
-      transferRecognizer.train({
-        epochs: TRAIN_EPOCHS,
-        callback: {
-          onEpochEnd: function (epoch, epochLogs) {
-            var acc = epochLogs && typeof epochLogs.acc === 'number' ? Math.round(epochLogs.acc * 100) : 0;
-            statusBox.textContent = '학습 중... (' + (epoch + 1) + '/' + TRAIN_EPOCHS + ') 정확도: ' + acc + '%';
-          }
-        }
-      }).then(function () {
-        var labels = transferRecognizer.wordLabels();
-        doIndex = -1;
-        for (var i = 0; i < labels.length; i++) {
-          if (labels[i] === LABEL_DO) {
-            doIndex = i;
-            break;
-          }
-        }
-        isTrained = true;
-        isBusy = false;
-        setRecordButtonsDisabled(false);
-        updateCounts();
-        listenBtn.disabled = false;
-        statusBox.textContent = '학습 완료! [감지 시작]을 눌러 테스트하세요.';
-        addLog('학습 완료! 라벨: ' + labels.join(', '));
-      }).catch(function (err) {
-        isBusy = false;
-        setRecordButtonsDisabled(false);
-        updateCounts();
-        addLog('학습 실패: ' + (err && err.message ? err.message : err));
-        statusBox.textContent = '학습 실패 (로그 확인)';
-      });
-    }
-
-    function startListening() {
-      if (!transferRecognizer || !isTrained || isListening || isBusy) return;
-      if (doIndex < 0) {
-        addLog('오류: 디오(DO) 라벨 인덱스를 찾지 못했습니다.');
-        return;
-      }
-
-      setRecordButtonsDisabled(true);
-      trainBtn.disabled = true;
-      listenBtn.disabled = true;
-      statusBox.textContent = "듣는 중... '디오(DO)'라고 말해보세요 (55% 이상 감지)";
-      addLog('실시간 감지 시작 (임계값 55%)');
-
-      transferRecognizer.listen(function (result) {
-        var score = result.scores[doIndex];
-        if (score >= THRESHOLD) {
-          var pct = Math.round(score * 100);
-          addLog('★ 감지: 디오(DO) (' + pct + '%)');
-          statusBox.className = 'status-box detected';
-          statusBox.textContent = "호출어 감지! '디오(DO)' (" + pct + '%)';
-
-          if (resetTimer) clearTimeout(resetTimer);
-          resetTimer = setTimeout(function () {
-            if (isListening) {
-              statusBox.className = 'status-box';
-              statusBox.textContent = "듣는 중... '디오(DO)'라고 말해보세요 (55% 이상 감지)";
-            }
-          }, 900);
-        }
-      }, {
-        includeSpectrogram: false,
-        invokeCallbackOnNoiseAndUnknown: false,
-        probabilityThreshold: THRESHOLD,
-        overlapFactor: 0.55,
-        suppressionTimeMillis: 300
-      }).then(function () {
-        isListening = true;
-        stopBtn.disabled = false;
-      }).catch(function (err) {
-        setRecordButtonsDisabled(false);
-        updateCounts();
-        listenBtn.disabled = false;
-        addLog('감지 시작 실패: ' + (err && err.message ? err.message : err));
-        statusBox.textContent = '감지 시작 실패 (로그 확인)';
-      });
-    }
-
-    function stopListening() {
-      if (resetTimer) {
-        clearTimeout(resetTimer);
-        resetTimer = null;
-      }
-      if (transferRecognizer && isListening) {
-        transferRecognizer.stopListening();
-        isListening = false;
-        addLog('감지 중지됨');
-      }
-      statusBox.className = 'status-box';
-      statusBox.textContent = '중지됨';
-      setRecordButtonsDisabled(false);
-      updateCounts();
-      listenBtn.disabled = !isTrained;
-      stopBtn.disabled = true;
-    }
-
-    recDoBtn.onclick = function () { collect(LABEL_DO, '디오(DO)'); };
-    recNoiseBtn.onclick = function () { collect(LABEL_NOISE, '배경 소음'); };
-    resetBtn.onclick = resetSamples;
-    trainBtn.onclick = trainModel;
-    listenBtn.onclick = startListening;
-    stopBtn.onclick = stopListening;
-
-    init();
-  </script>
-</body>
-</html>
+      for (var i = 0; i < labels.length; i++) {
+        if (labels[i] === LABEL_DO) {
+          
