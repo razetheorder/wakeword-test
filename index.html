@@ -183,4 +183,264 @@
       doIndex = -1;
       for (var i = 0; i < labels.length; i++) {
         if (labels[i] === LABEL_DO) {
-          
+          doIndex = i;
+          break;
+        }
+      }
+      return labels;
+    }
+
+    function init() {
+      if (typeof tf === 'undefined' || typeof speechCommands === 'undefined') {
+        addLog('실패: TensorFlow.js 로드 실패');
+        statusBox.textContent = '라이브러리 로드 실패';
+        return;
+      }
+
+      try {
+        if (typeof tf.removeBackend === 'function') {
+          tf.removeBackend('webgl');
+        }
+      } catch (e) {}
+
+      statusBox.textContent = '기본 경량 모델 다운로드 중... (10~20초)';
+      addLog('CPU 백엔드 전환 및 ' + BASE_MODEL_TYPE + ' 로드 시작');
+
+      tf.setBackend('cpu').then(function () {
+        return tf.ready();
+      }).then(function () {
+        baseRecognizer = speechCommands.create('BROWSER_FFT', BASE_MODEL_TYPE);
+        return baseRecognizer.ensureModelLoaded();
+      }).then(function () {
+        transferRecognizer = baseRecognizer.createTransfer('do-wakeword-v7');
+        addLog('초기화 완료! 모드 = ' + tf.getBackend());
+        statusBox.textContent = 'PC는 [녹음→학습→다운로드], 태블릿은 [저장된 모델 불러오기]를 누르세요.';
+        setControlsDisabled(false);
+        updateCounts();
+      }).catch(function (err) {
+        addLog('초기화 실패: ' + (err && err.message ? err.message : err));
+        statusBox.textContent = '초기화 실패 (로그 확인)';
+      });
+    }
+
+    function collect(label, displayName) {
+      if (!transferRecognizer || isBusy || isListening) return;
+      isBusy = true;
+      setControlsDisabled(true);
+      trainBtn.disabled = true;
+      downloadBtn.disabled = true;
+      listenBtn.disabled = true;
+
+      statusBox.textContent = displayName + ' 녹음 중... (약 1초)';
+      addLog(displayName + ' 녹음 시작');
+
+      transferRecognizer.collectExample(label).then(function () {
+        isBusy = false;
+        setControlsDisabled(false);
+        updateCounts();
+        if (isReadyToListen) {
+          listenBtn.disabled = false;
+          downloadBtn.disabled = false;
+        }
+        statusBox.textContent = displayName + ' 녹음 완료!';
+        addLog(displayName + ' 샘플 저장됨');
+      }).catch(function (err) {
+        isBusy = false;
+        setControlsDisabled(false);
+        updateCounts();
+        if (isReadyToListen) listenBtn.disabled = false;
+        addLog('녹음 실패: ' + (err && err.message ? err.message : err));
+        statusBox.textContent = '녹음 실패 (마이크 권한 확인)';
+      });
+    }
+
+    function resetSamples() {
+      if (!baseRecognizer || isBusy || isListening) return;
+      transferRecognizer = baseRecognizer.createTransfer('do-wakeword-v7-' + new Date().getTime());
+      isReadyToListen = false;
+      doIndex = -1;
+      downloadBtn.disabled = true;
+      listenBtn.disabled = true;
+      updateCounts();
+      statusBox.className = 'status-box';
+      statusBox.textContent = '초기화되었습니다. 다시 녹음하거나 모델을 불러오세요.';
+      addLog('모든 샘플 및 모델 상태 초기화됨');
+    }
+
+    function trainModel() {
+      if (!transferRecognizer || isBusy || isListening) return;
+      isBusy = true;
+      setControlsDisabled(true);
+      trainBtn.disabled = true;
+      downloadBtn.disabled = true;
+      listenBtn.disabled = true;
+      statusBox.textContent = '모델 학습 중... (0/' + TRAIN_EPOCHS + ')';
+      addLog('전이학습 시작 (epochs: ' + TRAIN_EPOCHS + ')');
+
+      transferRecognizer.train({
+        epochs: TRAIN_EPOCHS,
+        callback: {
+          onEpochEnd: function (epoch, epochLogs) {
+            var acc = epochLogs && typeof epochLogs.acc === 'number' ? Math.round(epochLogs.acc * 100) : 0;
+            statusBox.textContent = '학습 중... (' + (epoch + 1) + '/' + TRAIN_EPOCHS + ') 정확도: ' + acc + '%';
+          }
+        }
+      }).then(function () {
+        var labels = findDoIndex();
+        isReadyToListen = true;
+        isBusy = false;
+        setControlsDisabled(false);
+        updateCounts();
+        downloadBtn.disabled = false;
+        listenBtn.disabled = false;
+        statusBox.textContent = '학습 완료! [학습 모델 다운로드]로 저장하거나 [감지 시작]을 누르세요.';
+        addLog('학습 완료! 라벨: ' + labels.join(', '));
+      }).catch(function (err) {
+        isBusy = false;
+        setControlsDisabled(false);
+        updateCounts();
+        addLog('학습 실패: ' + (err && err.message ? err.message : err));
+        statusBox.textContent = '학습 실패 (로그 확인)';
+      });
+    }
+
+    function downloadModel() {
+      if (!transferRecognizer || !transferRecognizer.model || isBusy) {
+        addLog('다운로드할 학습 모델이 없습니다.');
+        return;
+      }
+      isBusy = true;
+      downloadBtn.disabled = true;
+      statusBox.textContent = 'do-model.json / do-model.weights.bin 다운로드 중...';
+      addLog('모델 파일 내보내기 시작');
+
+      transferRecognizer.model.save('downloads://do-model').then(function () {
+        isBusy = false;
+        downloadBtn.disabled = false;
+        statusBox.textContent = '다운로드 완료! 2개 파일을 GitHub에 업로드하세요.';
+        addLog('성공: do-model.json 및 do-model.weights.bin 저장됨');
+      }).catch(function (err) {
+        isBusy = false;
+        downloadBtn.disabled = false;
+        addLog('다운로드 실패: ' + (err && err.message ? err.message : err));
+        statusBox.textContent = '다운로드 실패 (브라우저 다중 다운로드 허용 확인)';
+      });
+    }
+
+    function loadSavedModel() {
+      if (!baseRecognizer || isBusy || isListening) return;
+      isBusy = true;
+      setControlsDisabled(true);
+      trainBtn.disabled = true;
+      downloadBtn.disabled = true;
+      listenBtn.disabled = true;
+      statusBox.textContent = 'GitHub에서 do-model.json 불러오는 중...';
+      addLog('모델 로드 시도: ' + MODEL_URL);
+
+      transferRecognizer = baseRecognizer.createTransfer('do-wakeword-loaded-' + new Date().getTime());
+
+      // do-model.json과 do-model.weights.bin을 CPU 모드로 직접 로드
+      tf.loadLayersModel(MODEL_URL).then(function (loadedModel) {
+        transferRecognizer.model = loadedModel;
+        // collectExample('디오(DO)'), collectExample('_background_noise_') 학습 시 알파벳/유니코드 정렬 순서 고정
+        transferRecognizer.words = [LABEL_NOISE, LABEL_DO];
+        var labels = findDoIndex();
+
+        isReadyToListen = true;
+        isBusy = false;
+        setControlsDisabled(false);
+        updateCounts();
+        listenBtn.disabled = false;
+        downloadBtn.disabled = false;
+        statusBox.textContent = '모델 로드 완료! [감지 시작]을 누르세요.';
+        addLog('모델 로드 성공! 라벨: ' + labels.join(', ') + ' (모드: ' + tf.getBackend() + ')');
+      }).catch(function (err) {
+        isBusy = false;
+        setControlsDisabled(false);
+        updateCounts();
+        addLog('모델 로드 실패: ' + (err && err.message ? err.message : err));
+        statusBox.textContent = '모델 로드 실패 (GitHub에 파일 2개 업로드 여부 확인)';
+      });
+    }
+
+    function startListening() {
+      if (!transferRecognizer || !isReadyToListen || isListening || isBusy) return;
+      if (doIndex < 0) {
+        addLog('오류: 디오(DO) 라벨 인덱스를 찾지 못했습니다.');
+        return;
+      }
+
+      setControlsDisabled(true);
+      trainBtn.disabled = true;
+      downloadBtn.disabled = true;
+      listenBtn.disabled = true;
+      statusBox.textContent = "듣는 중... '디오(DO)'라고 말해보세요 (55% 이상 감지)";
+      addLog('실시간 감지 시작 (임계값 55%, 모드: ' + tf.getBackend() + ')');
+
+      transferRecognizer.listen(function (result) {
+        var score = result.scores[doIndex];
+        if (score >= THRESHOLD) {
+          var pct = Math.round(score * 100);
+          addLog('★ 감지: 디오(DO) (' + pct + '%)');
+          statusBox.className = 'status-box detected';
+          statusBox.textContent = "호출어 감지! '디오(DO)' (" + pct + '%)';
+
+          if (resetTimer) clearTimeout(resetTimer);
+          resetTimer = setTimeout(function () {
+            if (isListening) {
+              statusBox.className = 'status-box';
+              statusBox.textContent = "듣는 중... '디오(DO)'라고 말해보세요 (55% 이상 감지)";
+            }
+          }, 900);
+        }
+      }, {
+        includeSpectrogram: false,
+        invokeCallbackOnNoiseAndUnknown: false,
+        probabilityThreshold: THRESHOLD,
+        overlapFactor: 0.55,
+        suppressionTimeMillis: 300
+      }).then(function () {
+        isListening = true;
+        stopBtn.disabled = false;
+      }).catch(function (err) {
+        setControlsDisabled(false);
+        updateCounts();
+        listenBtn.disabled = false;
+        downloadBtn.disabled = false;
+        addLog('감지 시작 실패: ' + (err && err.message ? err.message : err));
+        statusBox.textContent = '감지 시작 실패 (로그 확인)';
+      });
+    }
+
+    function stopListening() {
+      if (resetTimer) {
+        clearTimeout(resetTimer);
+        resetTimer = null;
+      }
+      if (transferRecognizer && isListening) {
+        transferRecognizer.stopListening();
+        isListening = false;
+        addLog('감지 중지됨');
+      }
+      statusBox.className = 'status-box';
+      statusBox.textContent = '중지됨';
+      setControlsDisabled(false);
+      updateCounts();
+      listenBtn.disabled = !isReadyToListen;
+      downloadBtn.disabled = !isReadyToListen;
+      stopBtn.disabled = true;
+    }
+
+    recDoBtn.onclick = function () { collect(LABEL_DO, '디오(DO)'); };
+    recNoiseBtn.onclick = function () { collect(LABEL_NOISE, '배경 소음'); };
+    resetBtn.onclick = resetSamples;
+    trainBtn.onclick = trainModel;
+    downloadBtn.onclick = downloadModel;
+    loadBtn.onclick = loadSavedModel;
+    listenBtn.onclick = startListening;
+    stopBtn.onclick = stopListening;
+
+    init();
+  </script>
+</body>
+</html>
